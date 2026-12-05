@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ambient Light Control</title>
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <!-- ═══════════════════════════════════════════════════════ HEADER -->
+  <header>
+    <div class="logo">
+      <span class="logo-icon">🌈</span>
+      <span class="logo-text">Ambient Light Control</span>
+    </div>
+    <div class="status-bar">
+      <span id="status-fps" class="status-chip">-- FPS</span>
+      <span id="status-leds" class="status-chip">-- LEDs</span>
+      <span id="status-mode" class="status-chip mode-chip">--</span>
+      <span id="status-ws" class="status-chip ws-chip disconnected">⬤ Disconnected</span>
+    </div>
+  </header>
+
+  <!-- ══════════════════════════════════════════════════════ PREVIEW -->
+  <section class="preview-section">
+    <div class="preview-wrapper">
+      <canvas id="led-canvas"></canvas>
+      <div class="preview-label">Virtual LED Preview</div>
+    </div>
+  </section>
+
+  <!-- ══════════════════════════════════════════════════════ CONTROLS -->
+  <main class="controls-grid">
+
+    <!-- ── Mode Selector ── -->
+    <section class="card full-width">
+      <h2 class="card-title">Lighting Mode</h2>
+      <div class="mode-buttons" id="mode-buttons">
+        <button class="mode-btn active" data-mode="screen_sync">
+          <span class="mode-icon">🖥️</span>Screen Sync
+        </button>
+        <button class="mode-btn" data-mode="solid">
+          <span class="mode-icon">⬛</span>Solid Color
+        </button>
+        <button class="mode-btn" data-mode="breathing">
+          <span class="mode-icon">💨</span>Breathing
+        </button>
+        <button class="mode-btn" data-mode="rainbow_wave">
+          <span class="mode-icon">🌈</span>Rainbow Wave
+        </button>
+        <button class="mode-btn" data-mode="fire">
+          <span class="mode-icon">🔥</span>Fire
+        </button>
+      </div>
+
+      <!-- Solid color picker (shown only in solid / breathing modes) -->
+      <div class="solid-color-row" id="solid-color-row">
+        <label for="solid-color-picker">Base Colour</label>
+        <input type="color" id="solid-color-picker" value="#ff6414" />
+      </div>
+    </section>
+
+    <!-- ── Sliders ── -->
+    <section class="card">
+      <h2 class="card-title">Adjustments</h2>
+      <div class="sliders">
+        <div class="slider-row">
+          <label>Brightness</label>
+          <input type="range" id="sl-brightness" min="0" max="1" step="0.01" value="1.0" />
+          <span class="slider-val" id="val-brightness">100%</span>
+        </div>
+        <div class="slider-row">
+          <label>Smoothing</label>
+          <input type="range" id="sl-smoothing" min="0.01" max="1" step="0.01" value="0.25" />
+          <span class="slider-val" id="val-smoothing">25%</span>
+        </div>
+        <div class="slider-row">
+          <label>Saturation</label>
+          <input type="range" id="sl-saturation" min="0.5" max="3.0" step="0.05" value="1.3" />
+          <span class="slider-val" id="val-saturation">1.30×</span>
+        </div>
+        <div class="slider-row">
+          <label>Effect Speed</label>
+          <input type="range" id="sl-speed" min="0.1" max="5.0" step="0.1" value="1.0" />
+          <span class="slider-val" id="val-speed">1.0×</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Hardware / Output ── -->
+    <section class="card">
+      <h2 class="card-title">Hardware &amp; Output</h2>
+
+      <div class="form-row">
+        <label for="sel-output">Output Target</label>
+        <select id="sel-output">
+          <option value="simulator">Virtual Simulator Only</option>
+          <option value="wled_udp">WLED (UDP)</option>
+          <option value="serial">Serial Port</option>
+        </select>
+      </div>
+
+      <div class="form-row" id="wled-row">
+        <label for="inp-wled-ip">WLED IP Address</label>
+        <input type="text" id="inp-wled-ip" placeholder="192.168.1.100" />
+      </div>
+
+      <div class="form-row" id="serial-row">
+        <label for="inp-serial">Serial Port</label>
+        <input type="text" id="inp-serial" placeholder="COM3" />
+      </div>
+
+      <div class="form-row">
+        <label for="sel-monitor">Monitor</label>
+        <select id="sel-monitor">
+          <option value="1">Display 1 (loading…)</option>
+        </select>
+      </div>
+
+      <div class="led-counts">
+        <div class="led-count-row">
+          <label>Top LEDs</label>
+          <input type="number" id="led-top" min="1" max="300" value="30" />
+        </div>
+        <div class="led-count-row">
+          <label>Bottom</label>
+          <input type="number" id="led-bottom" min="1" max="300" value="30" />
+        </div>
+        <div class="led-count-row">
+          <label>Left</label>
+          <input type="number" id="led-left" min="1" max="300" value="18" />
+        </div>
+        <div class="led-count-row">
+          <label>Right</label>
+          <input type="number" id="led-right" min="1" max="300" value="18" />
+        </div>
+      </div>
+
+      <button class="apply-btn" id="btn-apply-hw">Apply Hardware Settings</button>
+    </section>
+
+  </main>
+
+  <!-- ════════════════════════════════════════════════════════ FOOTER -->
+  <footer>
+    Ambient Light Control v1.0 &nbsp;·&nbsp; <a href="/api/status" target="_blank">/api/status</a>
+  </footer>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>
