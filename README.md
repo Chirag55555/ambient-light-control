@@ -57,7 +57,7 @@ Built with **Python (FastAPI + WebSockets + mss + numpy)** for the backend captu
 ### 1. Clone the repository
 
 ```bash
-git clone <your-repository-url>
+git clone https://github.com/Chirag55555/ambient-light-control.git
 cd "Abient Light Project"
 ```
 
