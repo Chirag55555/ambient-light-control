@@ -2,7 +2,7 @@
  * app.js — Ambient Light Control UI
  *
  * Responsibilities:
- *  1. Load config from /api/config and populate all controls.
+ *  1. Load monitor list & config from /api/monitors and /api/config.
  *  2. Connect WebSocket to /ws/leds and render live LED data on the canvas.
  *  3. Debounce slider changes → POST /api/config.
  *  4. Mode / hardware controls → POST /api/config.
@@ -16,7 +16,8 @@
 // ═══════════════════════════════════════════════════════════
 
 const API = '';           // same origin
-const WS_URL = `ws://${location.host}/ws/leds`;
+const WS_PROTO = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const WS_URL = `${WS_PROTO}//${location.host}/ws/leds`;
 const DEBOUNCE_MS = 180;  // slider debounce
 const GLOW_BLUR   = 18;   // canvas LED glow radius (px)
 const LED_SIZE    = 0.6;  // LED segment thickness as a fraction of strip width
@@ -27,7 +28,7 @@ let ledLayout = { top: 30, bottom: 30, left: 18, right: 18 };
 /** Latest LED array received from the WebSocket */
 let latestLeds = [];
 
-/** Canvas sizing cache */
+/** Canvas sizing cache (CSS pixels) */
 let canvasW = 0, canvasH = 0;
 
 /** Canvas 2D context */
@@ -36,11 +37,8 @@ let ctx = null;
 /** WebSocket reference */
 let ws = null;
 
-/** Interpolation target for smooth rendering */
+/** Interpolation buffer for smooth rendering */
 let displayLeds = [];
-
-/** rAF handle */
-let rafId = null;
 
 // ═══════════════════════════════════════════════════════════
 // Bootstrap
@@ -48,8 +46,8 @@ let rafId = null;
 
 document.addEventListener('DOMContentLoaded', async () => {
   initCanvas();
-  await loadConfig();
   await loadMonitors();
+  await loadConfig();
   bindControls();
   connectWebSocket();
   pollStatus();
@@ -84,7 +82,7 @@ function applyConfigToUI(cfg) {
   setActiveMode(cfg.mode ?? 'screen_sync');
 
   // Solid colour
-  if (cfg.solid_color) {
+  if (Array.isArray(cfg.solid_color) && cfg.solid_color.length === 3) {
     const hex = rgbToHex(...cfg.solid_color);
     document.getElementById('solid-color-picker').value = hex;
   }
@@ -97,9 +95,16 @@ function applyConfigToUI(cfg) {
   if (cfg.wled_ip) document.getElementById('inp-wled-ip').value = cfg.wled_ip;
   if (cfg.serial_port) document.getElementById('inp-serial').value = cfg.serial_port;
 
-  // Monitor
+  // Monitor (options are already populated by loadMonitors)
   if (cfg.monitor_index !== undefined) {
-    document.getElementById('sel-monitor').value = cfg.monitor_index;
+    const selMon = document.getElementById('sel-monitor');
+    const targetVal = String(cfg.monitor_index);
+    const hasOption = Array.from(selMon.options).some(o => o.value === targetVal);
+    if (hasOption) {
+      selMon.value = targetVal;
+    } else if (selMon.options.length > 0) {
+      selMon.selectedIndex = 0;
+    }
   }
 
   // LED counts
@@ -123,11 +128,12 @@ function applyConfigToUI(cfg) {
 async function loadMonitors() {
   try {
     const monitors = await apiFetch('/api/monitors');
+    if (!Array.isArray(monitors) || monitors.length === 0) return;
     const sel = document.getElementById('sel-monitor');
     sel.innerHTML = '';
     monitors.forEach(m => {
       const opt = document.createElement('option');
-      opt.value = m.index;
+      opt.value = String(m.index);
       opt.textContent = `Display ${m.index}  (${m.width}×${m.height})`;
       sel.appendChild(opt);
     });
@@ -140,8 +146,18 @@ async function loadMonitors() {
 // Control binding
 // ═══════════════════════════════════════════════════════════
 
+function clampIntInput(id, minVal, maxVal, fallback) {
+  const el = document.getElementById(id);
+  const parsed = parseInt(el.value, 10);
+  const clamped = Number.isFinite(parsed)
+    ? Math.max(minVal, Math.min(maxVal, parsed))
+    : fallback;
+  el.value = String(clamped);
+  return clamped;
+}
+
 function bindControls() {
-  // ── Sliders (debounced) ──
+  // ── Sliders (debounced live updates on input) ──
   bindSlider('sl-brightness', 'val-brightness',
              v => `${Math.round(v * 100)}%`, v => patchConfig({ brightness: v }));
   bindSlider('sl-smoothing', 'val-smoothing',
@@ -170,7 +186,6 @@ function bindControls() {
   // ── Output target ──
   document.getElementById('sel-output').addEventListener('change', e => {
     toggleHardwareRows(e.target.value);
-    // Applied with the Apply button
   });
 
   // ── Apply hardware settings ──
@@ -178,25 +193,26 @@ function bindControls() {
     const output  = document.getElementById('sel-output').value;
     const wledIp  = document.getElementById('inp-wled-ip').value.trim();
     const serial  = document.getElementById('inp-serial').value.trim();
-    const monitor = parseInt(document.getElementById('sel-monitor').value, 10);
-    const ledTop    = parseInt(document.getElementById('led-top').value, 10);
-    const ledBottom = parseInt(document.getElementById('led-bottom').value, 10);
-    const ledLeft   = parseInt(document.getElementById('led-left').value, 10);
-    const ledRight  = parseInt(document.getElementById('led-right').value, 10);
+    const monitor = parseInt(document.getElementById('sel-monitor').value, 10) || 1;
+    const ledTop    = clampIntInput('led-top', 1, 300, ledLayout.top);
+    const ledBottom = clampIntInput('led-bottom', 1, 300, ledLayout.bottom);
+    const ledLeft   = clampIntInput('led-left', 1, 300, ledLayout.left);
+    const ledRight  = clampIntInput('led-right', 1, 300, ledLayout.right);
 
     ledLayout = { top: ledTop, bottom: ledBottom, left: ledLeft, right: ledRight };
 
-    patchConfig({
+    const patch = {
       output_target: output,
-      wled_ip: wledIp,
-      serial_port: serial,
       monitor_index: monitor,
       led_top: ledTop,
       led_bottom: ledBottom,
       led_left: ledLeft,
       led_right: ledRight,
-    });
+    };
+    if (wledIp) patch.wled_ip = wledIp;
+    if (serial) patch.serial_port = serial;
 
+    patchConfig(patch);
     flashButton(document.getElementById('btn-apply-hw'), 'Applied ✓');
   });
 }
@@ -222,9 +238,8 @@ function connectWebSocket() {
   ws.onmessage = e => {
     try {
       const data = JSON.parse(e.data);
-      if (data.leds) {
+      if (Array.isArray(data.leds)) {
         latestLeds = data.leds;
-        // Update FPS chip
         if (data.fps !== undefined) {
           document.getElementById('status-fps').textContent = `${data.fps} FPS`;
         }
@@ -235,11 +250,12 @@ function connectWebSocket() {
   ws.onclose = () => {
     wsChip.textContent = '⬤ Disconnected';
     wsChip.classList.replace('connected', 'disconnected');
-    // Reconnect after 2 s
     setTimeout(connectWebSocket, 2000);
   };
 
-  ws.onerror = () => ws.close();
+  ws.onerror = () => {
+    try { ws.close(); } catch (_) {}
+  };
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -247,13 +263,15 @@ function connectWebSocket() {
 // ═══════════════════════════════════════════════════════════
 
 function pollStatus() {
-  setInterval(async () => {
+  const refresh = async () => {
     try {
       const s = await apiFetch('/api/status');
       document.getElementById('status-leds').textContent = `${s.led_count} LEDs`;
       document.getElementById('status-mode').textContent = formatMode(s.mode);
     } catch (_) {}
-  }, 2000);
+  };
+  refresh();
+  setInterval(refresh, 2000);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -266,12 +284,11 @@ function initCanvas() {
 
   const resize = () => {
     const rect = canvas.getBoundingClientRect();
-    canvas.width  = rect.width  * devicePixelRatio;
-    canvas.height = rect.height * devicePixelRatio;
-    canvasW = canvas.width;
-    canvasH = canvas.height;
-    ctx.scale(devicePixelRatio, devicePixelRatio);
-    // Correct for scaling
+    if (rect.width === 0 || rect.height === 0) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width  = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     canvasW = rect.width;
     canvasH = rect.height;
   };
@@ -281,7 +298,7 @@ function initCanvas() {
 }
 
 function renderLoop() {
-  rafId = requestAnimationFrame(renderLoop);
+  requestAnimationFrame(renderLoop);
   if (!ctx) return;
 
   // Smooth interpolation toward latest data
@@ -289,7 +306,7 @@ function renderLoop() {
     if (displayLeds.length !== latestLeds.length) {
       displayLeds = latestLeds.map(c => [...c]);
     } else {
-      const alpha = 0.3; // local display lerp
+      const alpha = 0.35; // local display lerp
       for (let i = 0; i < displayLeds.length; i++) {
         displayLeds[i][0] += alpha * (latestLeds[i][0] - displayLeds[i][0]);
         displayLeds[i][1] += alpha * (latestLeds[i][1] - displayLeds[i][1]);
@@ -309,16 +326,17 @@ function renderLoop() {
  */
 function drawFrame(leds) {
   const W = canvasW, H = canvasH;
-  if (W === 0 || H === 0 || leds.length === 0) return;
+  if (W === 0 || H === 0) return;
 
-  // Clear
   ctx.clearRect(0, 0, W, H);
 
   // Dark inner screen region
   const stripW = Math.min(W, H) * 0.065;
+  const innerW = W - 2 * stripW;
+  const innerH = H - 2 * stripW;
   ctx.fillStyle = '#050507';
   ctx.beginPath();
-  ctx.roundRect(stripW, stripW, W - 2 * stripW, H - 2 * stripW, 6);
+  ctx.roundRect(stripW, stripW, innerW, innerH, 6);
   ctx.fill();
 
   const { bottom, left, top, right } = ledLayout;
@@ -329,30 +347,30 @@ function drawFrame(leds) {
 
   // ── Bottom edge (right → left) ──
   for (let i = 0; i < bottom; i++, idx++) {
-    const frac = i / bottom;
-    const x = W - stripW - frac * (W - 2 * stripW);
-    drawLED(x, H - stripW / 2, (W - 2 * stripW) / bottom, stripW, leds[idx], 'h');
+    const frac = (i + 0.5) / bottom;
+    const x = W - stripW - frac * innerW;
+    drawLED(x, H - stripW / 2, innerW / bottom, stripW, leds[idx]);
   }
 
   // ── Left edge (bottom → top) ──
   for (let i = 0; i < left; i++, idx++) {
-    const frac = i / left;
-    const y = H - stripW - frac * (H - 2 * stripW);
-    drawLED(stripW / 2, y, stripW, (H - 2 * stripW) / left, leds[idx], 'v');
+    const frac = (i + 0.5) / left;
+    const y = H - stripW - frac * innerH;
+    drawLED(stripW / 2, y, stripW, innerH / left, leds[idx]);
   }
 
   // ── Top edge (left → right) ──
   for (let i = 0; i < top; i++, idx++) {
-    const frac = i / top;
-    const x = stripW + frac * (W - 2 * stripW);
-    drawLED(x, stripW / 2, (W - 2 * stripW) / top, stripW, leds[idx], 'h');
+    const frac = (i + 0.5) / top;
+    const x = stripW + frac * innerW;
+    drawLED(x, stripW / 2, innerW / top, stripW, leds[idx]);
   }
 
   // ── Right edge (top → bottom) ──
   for (let i = 0; i < right; i++, idx++) {
-    const frac = i / right;
-    const y = stripW + frac * (H - 2 * stripW);
-    drawLED(W - stripW / 2, y, stripW, (H - 2 * stripW) / right, leds[idx], 'v');
+    const frac = (i + 0.5) / right;
+    const y = stripW + frac * innerH;
+    drawLED(W - stripW / 2, y, stripW, innerH / right, leds[idx]);
   }
 }
 
@@ -364,9 +382,8 @@ function drawFrame(leds) {
  * @param {number} segW - Segment width
  * @param {number} segH - Segment height
  * @param {[number,number,number]} color
- * @param {'h'|'v'} orientation
  */
-function drawLED(cx, cy, segW, segH, color, orientation) {
+function drawLED(cx, cy, segW, segH, color) {
   const [r, g, b] = color.map(v => Math.round(Math.max(0, Math.min(255, v))));
   const cssColor = `rgb(${r},${g},${b})`;
   const alpha = Math.min(1, (r + g + b) / (255 * 1.5));
@@ -447,8 +464,8 @@ function bindSlider(id, valId, format, onChangeDebounced) {
   }, DEBOUNCE_MS);
   el.addEventListener('input', () => {
     valEl.textContent = format(parseFloat(el.value));
+    handler();
   });
-  el.addEventListener('change', handler);
 }
 
 function setActiveMode(mode) {

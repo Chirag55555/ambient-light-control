@@ -202,3 +202,22 @@ class TestUpdateParams:
         proc._prev = make_leds(5, 100, 100, 100)
         proc.reset()
         assert proc._prev is None
+
+    def test_low_alpha_does_not_stall_on_truncation(self):
+        """Low alpha should still converge toward small targets via float state."""
+        proc = ColorProcessor(smoothing=0.05, gamma=1.0, saturation=1.0, brightness=1.0)
+        proc._prev = make_leds(1, 0, 0, 0)
+        target = make_leds(1, 10, 10, 10)
+        for _ in range(100):
+            result = proc.process(target)
+        assert result[0] == (10, 10, 10)
+
+    def test_brightness_zero_does_not_erase_lerp_state(self):
+        """Setting brightness=0 temporarily must not corrupt smoothing history."""
+        proc = ColorProcessor(smoothing=1.0, gamma=1.0, saturation=1.0, brightness=0.0)
+        target = make_leds(1, 180, 90, 45)
+        dark = proc.process(target)
+        assert dark == [(0, 0, 0)]
+        proc.update_params(brightness=1.0)
+        lit = proc.process(target)
+        assert lit == [(180, 90, 45)]

@@ -10,15 +10,15 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
-from typing import Any
-
+import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
-from fastapi.staticfiles import StaticFiles
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
 
 logger = logging.getLogger("ambient.api")
 
@@ -32,14 +32,12 @@ UI_DIR = _ROOT / "ui"
 # ---------------------------------------------------------------------------
 # Shared state (injected by main.py after construction)
 # ---------------------------------------------------------------------------
-# Queue that the capture loop pushes {leds, fps} dicts into.
 broadcast_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=4)
 
-# Callback invoked by POST /api/config so main.py can reinitialise components.
+_config_lock = threading.Lock()
 _on_config_change: Any = None  # Callable[[dict], None]
-
-# Startup hook registered by main.py
-_startup_hook: Any = None  # async Callable[[], None]
+_startup_hook: Any = None      # async Callable[[], None]
+_shutdown_hook: Any = None     # async Callable[[], None]
 
 
 def register_startup_hook(hook: Any) -> None:
@@ -48,17 +46,26 @@ def register_startup_hook(hook: Any) -> None:
     _startup_hook = hook
 
 
+def register_shutdown_hook(hook: Any) -> None:
+    """Register an async shutdown hook to be called when the server stops."""
+    global _shutdown_hook
+    _shutdown_hook = hook
+
+
 # ---------------------------------------------------------------------------
-# FastAPI app (lifespan-based, no deprecated on_event)
+# FastAPI app (lifespan-based)
 # ---------------------------------------------------------------------------
 
 @asynccontextmanager
-async def _lifespan(application: "FastAPI"):  # type: ignore[type-arg]
-    """Run startup hook before serving, cleanup after shutdown."""
+async def _lifespan(application: FastAPI):
+    """Run startup hook before serving, and shutdown hook on teardown."""
     if _startup_hook is not None:
         await _startup_hook()
-    yield
-    # shutdown: nothing to clean up server-side (main.py handles component teardown)
+    try:
+        yield
+    finally:
+        if _shutdown_hook is not None:
+            await _shutdown_hook()
 
 
 app = FastAPI(title="Ambient Light API", version="1.0.0", lifespan=_lifespan)
@@ -69,19 +76,19 @@ app = FastAPI(title="Ambient Light API", version="1.0.0", lifespan=_lifespan)
 # ---------------------------------------------------------------------------
 
 def load_config() -> dict[str, Any]:
-    """Read and parse config.json."""
-    with CONFIG_PATH.open("r", encoding="utf-8") as f:
-        return json.load(f)
+    """Read and parse config.json (thread-safe)."""
+    with _config_lock:
+        with CONFIG_PATH.open("r", encoding="utf-8") as f:
+            return json.load(f)
 
 
 def save_config(data: dict[str, Any]) -> None:
-    """
-    Atomically write config.json (write to temp, then rename).
-    """
-    tmp = CONFIG_PATH.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, CONFIG_PATH)
+    """Atomically write config.json (write to temp, then replace)."""
+    with _config_lock:
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, CONFIG_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +102,38 @@ async def get_config() -> dict[str, Any]:
 
 
 class ConfigUpdate(BaseModel):
-    model_config = {"extra": "allow"}
+    """Validated partial configuration update payload."""
+
+    model_config = {"extra": "ignore"}
+
+    monitor_index: Optional[int] = Field(default=None, ge=1)
+    led_top: Optional[int] = Field(default=None, ge=1, le=500)
+    led_bottom: Optional[int] = Field(default=None, ge=1, le=500)
+    led_left: Optional[int] = Field(default=None, ge=1, le=500)
+    led_right: Optional[int] = Field(default=None, ge=1, le=500)
+    smoothing: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    brightness: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    saturation: Optional[float] = Field(default=None, ge=0.0, le=5.0)
+    gamma: Optional[float] = Field(default=None, gt=0.0, le=5.0)
+    mode: Optional[
+        Literal["screen_sync", "solid", "breathing", "rainbow_wave", "fire"]
+    ] = None
+    solid_color: Optional[list[int]] = Field(default=None, min_length=3, max_length=3)
+    effect_speed: Optional[float] = Field(default=None, ge=0.05, le=10.0)
+    output_target: Optional[Literal["simulator", "wled_udp", "serial"]] = None
+    wled_ip: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    wled_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    serial_port: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    serial_baud: Optional[int] = Field(default=None, ge=300, le=4000000)
+    capture_fps: Optional[int] = Field(default=None, ge=1, le=120)
+    capture_scale: Optional[float] = Field(default=None, gt=0.0, le=1.0)
+
+    @field_validator("solid_color")
+    @classmethod
+    def _validate_solid_color(cls, value: Optional[list[int]]) -> Optional[list[int]]:
+        if value is None:
+            return None
+        return [max(0, min(255, int(c))) for c in value]
 
 
 @app.post("/api/config")
@@ -108,7 +146,7 @@ async def post_config(update: ConfigUpdate) -> dict[str, Any]:
     patch = update.model_dump(exclude_none=True)
     current.update(patch)
     save_config(current)
-    # Notify main.py to reinitialise affected components
+    # Notify main.py to update or reinitialise affected components
     if _on_config_change is not None:
         try:
             _on_config_change(current)
@@ -122,6 +160,7 @@ async def get_monitors() -> list[dict[str, Any]]:
     """List all detected monitors."""
     try:
         import mss
+
         with mss.mss() as sct:
             return [
                 {
@@ -144,7 +183,7 @@ _status: dict[str, Any] = {"fps": 0.0, "led_count": 0, "mode": "screen_sync"}
 @app.get("/api/status")
 async def get_status() -> dict[str, Any]:
     """Return current FPS, LED count, and active mode."""
-    return _status
+    return dict(_status)
 
 
 def update_status(fps: float, led_count: int, mode: str) -> None:
@@ -175,9 +214,11 @@ async def ws_leds(websocket: WebSocket) -> None:
     logger.info("WS client connected. Total: %d", len(_ws_clients))
     try:
         while True:
-            # Keep the connection alive; actual sends happen in _broadcaster_task
-            await asyncio.sleep(10)
+            # Wait for client frames or disconnect so disconnect is detected immediately
+            await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    except Exception:
         pass
     finally:
         _ws_clients.discard(websocket)

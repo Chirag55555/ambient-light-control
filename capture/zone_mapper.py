@@ -16,7 +16,7 @@ class ZoneMapper:
     """
     Maps a downscaled RGB frame to a list of per-LED average colours.
 
-    LED ordering (clockwise starting bottom-left, matching WLED convention):
+    LED ordering (clockwise starting bottom-right moving left, matching WLED):
         - bottom : right → left   (index 0 … led_bottom-1)
         - left   : bottom → top   (index led_bottom … led_bottom+led_left-1)
         - top    : left → right
@@ -38,11 +38,11 @@ class ZoneMapper:
         led_right: int = 18,
         strip_depth: float = 0.15,
     ) -> None:
-        self.led_top = max(1, led_top)
-        self.led_bottom = max(1, led_bottom)
-        self.led_left = max(1, led_left)
-        self.led_right = max(1, led_right)
-        self.strip_depth = max(0.05, min(0.5, strip_depth))
+        self.led_top = max(1, int(led_top))
+        self.led_bottom = max(1, int(led_bottom))
+        self.led_left = max(1, int(led_left))
+        self.led_right = max(1, int(led_right))
+        self.strip_depth = max(0.05, min(0.5, float(strip_depth)))
 
     # ------------------------------------------------------------------
     # Public API
@@ -68,6 +68,9 @@ class ZoneMapper:
             Flat list of (R, G, B) tuples, length == total_leds.
             Order: bottom(R→L) → left(B→T) → top(L→R) → right(T→B)
         """
+        if frame.ndim != 3 or frame.shape[0] == 0 or frame.shape[1] == 0:
+            return [(0, 0, 0)] * self.total_leds
+
         h, w = frame.shape[:2]
         depth_v = max(1, int(h * self.strip_depth))  # vertical strip depth (px)
         depth_h = max(1, int(w * self.strip_depth))  # horizontal strip depth (px)
@@ -105,9 +108,11 @@ class ZoneMapper:
         tuple[int, int, int]
             Averaged (R, G, B) values, each clamped to [0, 255].
         """
+        if pixels.size == 0:
+            return (0, 0, 0)
         flat = pixels.reshape(-1, 3).astype(np.float32)
         mean = flat.mean(axis=0)
-        r, g, b = int(mean[0]), int(mean[1]), int(mean[2])
+        r, g, b = int(round(float(mean[0]))), int(round(float(mean[1]))), int(round(float(mean[2])))
         return (
             max(0, min(255, r)),
             max(0, min(255, g)),
@@ -123,10 +128,17 @@ class ZoneMapper:
         reverse=True → right-to-left ordering.
         """
         _, w, _ = strip.shape
+        if w == 0:
+            return [(0, 0, 0)] * n
         edges = np.linspace(0, w, n + 1, dtype=np.int32)
         zones: LEDArray = []
         for i in range(n):
-            col_start, col_end = edges[i], edges[i + 1]
+            col_start = int(edges[i])
+            col_end = int(edges[i + 1])
+            # Guard against empty slices when n > w
+            if col_end <= col_start:
+                col_start = min(col_start, w - 1)
+                col_end = col_start + 1
             zone_pixels = strip[:, col_start:col_end, :]
             zones.append(cls._avg_zone(zone_pixels))
         if reverse:
@@ -142,10 +154,17 @@ class ZoneMapper:
         reverse=True → bottom-to-top ordering.
         """
         h, _, _ = strip.shape
+        if h == 0:
+            return [(0, 0, 0)] * n
         edges = np.linspace(0, h, n + 1, dtype=np.int32)
         zones: LEDArray = []
         for i in range(n):
-            row_start, row_end = edges[i], edges[i + 1]
+            row_start = int(edges[i])
+            row_end = int(edges[i + 1])
+            # Guard against empty slices when n > h
+            if row_end <= row_start:
+                row_start = min(row_start, h - 1)
+                row_end = row_start + 1
             zone_pixels = strip[row_start:row_end, :, :]
             zones.append(cls._avg_zone(zone_pixels))
         if reverse:

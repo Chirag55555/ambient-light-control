@@ -1,17 +1,17 @@
 """
 engine/scene_effects.py
 Implements preset lighting modes: solid, breathing, rainbow_wave, fire.
-All effects are pure functions keyed on time t (seconds) for testability.
+All effects except stateful fire are pure functions keyed on time t (seconds).
 """
 
 from __future__ import annotations
 
 import colorsys
 import math
-import random
-import numpy as np
-from capture.zone_mapper import LEDArray
 
+import numpy as np
+
+from capture.zone_mapper import LEDArray
 
 # ---------------------------------------------------------------------------
 # Fire simulation state (module-level heat buffer, re-initialised on size change)
@@ -46,7 +46,7 @@ class SceneEffects:
         n_leds : int
             Total number of LEDs.
         cfg : dict
-            Full config dict (reads solid_color, effect_speed, brightness).
+            Full config dict (reads solid_color, effect_speed).
         t : float
             Monotonic time in seconds.
 
@@ -55,13 +55,24 @@ class SceneEffects:
         LEDArray
             List of (R, G, B) tuples, length == n_leds.
         """
+        n_leds = max(0, int(n_leds))
+        if n_leds == 0:
+            return []
+
         speed: float = float(cfg.get("effect_speed", 1.0))
-        color: list[int] = cfg.get("solid_color", [255, 100, 20])
+        raw_color = cfg.get("solid_color", [255, 100, 20])
+        if not isinstance(raw_color, (list, tuple)) or len(raw_color) < 3:
+            raw_color = [255, 100, 20]
+        color: tuple[int, int, int] = (
+            int(raw_color[0]),
+            int(raw_color[1]),
+            int(raw_color[2]),
+        )
 
         if mode == "solid":
-            return self.solid(n_leds, tuple(color))  # type: ignore[arg-type]
+            return self.solid(n_leds, color)
         elif mode == "breathing":
-            return self.breathing(n_leds, tuple(color), speed, t)  # type: ignore[arg-type]
+            return self.breathing(n_leds, color, speed, t)
         elif mode == "rainbow_wave":
             return self.rainbow_wave(n_leds, speed, t)
         elif mode == "fire":
@@ -86,7 +97,9 @@ class SceneEffects:
         color : tuple[int, int, int]
             (R, G, B) values.
         """
-        r, g, b = color
+        if n_leds <= 0:
+            return []
+        r, g, b = (int(color[0]), int(color[1]), int(color[2]))
         r, g, b = max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))
         return [(r, g, b)] * n_leds
 
@@ -107,12 +120,14 @@ class SceneEffects:
         t : float
             Current time in seconds.
         """
+        if n_leds <= 0:
+            return []
         # Sine wave: 0 → 1 → 0 smoothly
         brightness = (math.sin(2 * math.pi * speed * t) + 1) / 2
-        r, g, b = color
-        cr = max(0, min(255, int(r * brightness)))
-        cg = max(0, min(255, int(g * brightness)))
-        cb = max(0, min(255, int(b * brightness)))
+        r, g, b = (int(color[0]), int(color[1]), int(color[2]))
+        cr = max(0, min(255, int(round(r * brightness))))
+        cg = max(0, min(255, int(round(g * brightness))))
+        cb = max(0, min(255, int(round(b * brightness))))
         return [(cr, cg, cb)] * n_leds
 
     @staticmethod
@@ -130,6 +145,8 @@ class SceneEffects:
         t : float
             Current time in seconds.
         """
+        if n_leds <= 0:
+            return []
         result: LEDArray = []
         hue_offset = (speed * t) % 1.0
         for i in range(n_leds):
@@ -155,33 +172,37 @@ class SceneEffects:
         """
         global _fire_heat
 
+        if n_leds <= 0:
+            return []
+
         # Re-initialise buffer when LED count changes
         if len(_fire_heat) != n_leds:
             _fire_heat = np.zeros(n_leds, dtype=np.float32)
 
         # --- Step 1: Cool down every cell slightly ---
-        cooling = 0.08 * speed
-        _fire_heat -= np.random.uniform(0, cooling, n_leds)
-        _fire_heat = np.clip(_fire_heat, 0, 1)
+        cooling = max(0.01, 0.08 * speed)
+        _fire_heat -= np.random.uniform(0, cooling, n_leds).astype(np.float32)
+        _fire_heat = np.clip(_fire_heat, 0.0, 1.0)
 
         # --- Step 2: Diffuse heat upward (index 0 = bottom of fire) ---
-        _fire_heat[1:-1] = (
-            _fire_heat[:-2] * 0.3
-            + _fire_heat[1:-1] * 0.5
-            + _fire_heat[2:] * 0.2
-        )
+        if n_leds >= 3:
+            _fire_heat[1:-1] = (
+                _fire_heat[:-2] * 0.3
+                + _fire_heat[1:-1] * 0.5
+                + _fire_heat[2:] * 0.2
+            )
 
         # --- Step 3: Randomly ignite the base ---
         ignite_count = max(1, n_leds // 8)
-        ignite_indices = np.random.randint(0, min(ignite_count, n_leds), size=ignite_count)
-        _fire_heat[ignite_indices] = np.random.uniform(0.7, 1.0, ignite_count)
+        ignite_indices = np.random.randint(
+            0, min(ignite_count, n_leds), size=ignite_count
+        )
+        _fire_heat[ignite_indices] = np.random.uniform(
+            0.7, 1.0, ignite_count
+        ).astype(np.float32)
 
         # --- Step 4: Map heat → RGB using the fire palette ---
-        result: LEDArray = []
-        for heat in _fire_heat:
-            result.append(_heat_to_rgb(float(heat)))
-
-        return result
+        return [_heat_to_rgb(float(heat)) for heat in _fire_heat]
 
 
 # ---------------------------------------------------------------------------

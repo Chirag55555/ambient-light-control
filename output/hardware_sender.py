@@ -6,11 +6,14 @@ protocol), or a physical serial device.
 
 from __future__ import annotations
 
+import logging
 import socket
 import struct
 from typing import Optional
 
 from capture.zone_mapper import LEDArray
+
+logger = logging.getLogger("ambient.output")
 
 try:
     import serial as _serial  # type: ignore[import]
@@ -48,11 +51,12 @@ class HardwareSender:
         self.target = target
         self._sock: Optional[socket.socket] = None
         self._ser: Optional[object] = None
+        self._wled_addr: tuple[str, int] = (wled_ip, int(wled_port))
 
         if target == "wled_udp":
-            self._init_udp(wled_ip, wled_port)
+            self._init_udp(wled_ip, int(wled_port))
         elif target == "serial":
-            self._init_serial(serial_port, serial_baud)
+            self._init_serial(serial_port, int(serial_baud))
 
     # ------------------------------------------------------------------
     # Public API
@@ -77,7 +81,10 @@ class HardwareSender:
     def close(self) -> None:
         """Release underlying socket / serial connections."""
         if self._sock is not None:
-            self._sock.close()
+            try:
+                self._sock.close()
+            except Exception:
+                pass
             self._sock = None
         if self._ser is not None and _SERIAL_AVAILABLE:
             try:
@@ -92,20 +99,37 @@ class HardwareSender:
 
     def _init_udp(self, ip: str, port: int) -> None:
         """Open a UDP socket aimed at the WLED controller."""
-        self._wled_addr = (ip, port)
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self._wled_addr = (ip, port)
+            self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        except OSError as exc:
+            logger.warning("Failed to open WLED UDP socket (%s:%d): %s", ip, port, exc)
+            self._sock = None
 
     def _init_serial(self, port: str, baud: int) -> None:
-        """Open a serial connection."""
+        """Open a serial connection without crashing if the port is unavailable."""
         if not _SERIAL_AVAILABLE:
-            raise RuntimeError(
-                "pyserial is not installed. Run: pip install pyserial"
-            )
-        self._ser = _serial.Serial(port, baud, timeout=0.1)  # type: ignore[attr-defined]
+            logger.warning("pyserial is not installed; serial output disabled.")
+            return
+        try:
+            self._ser = _serial.Serial(port, baud, timeout=0.1)  # type: ignore[attr-defined]
+        except Exception as exc:
+            logger.warning("Failed to open serial port %s @ %d: %s", port, baud, exc)
+            self._ser = None
 
     # ------------------------------------------------------------------
-    # Private helpers — send implementations
+    # Private helpers — packing & send implementations
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _pack_rgb(leds: LEDArray) -> bytearray:
+        """Pack LED (R, G, B) tuples into clamped 8-bit RGB bytes."""
+        data = bytearray()
+        for r, g, b in leds:
+            data.append(max(0, min(255, int(r))))
+            data.append(max(0, min(255, int(g))))
+            data.append(max(0, min(255, int(b))))
+        return data
 
     def _send_wled(self, leds: LEDArray) -> None:
         """
@@ -117,8 +141,7 @@ class HardwareSender:
         if self._sock is None:
             return
         payload = bytearray(b"\x02\xff")
-        for r, g, b in leds:
-            payload += bytes([r & 0xFF, g & 0xFF, b & 0xFF])
+        payload.extend(self._pack_rgb(leds))
         try:
             self._sock.sendto(payload, self._wled_addr)
         except OSError:
@@ -134,9 +157,7 @@ class HardwareSender:
         """
         if self._ser is None:
             return
-        data = bytearray()
-        for r, g, b in leds:
-            data += bytes([r & 0xFF, g & 0xFF, b & 0xFF])
+        data = self._pack_rgb(leds)
         length = struct.pack(">H", len(data))
         packet = b"\x02" + length + bytes(data) + b"\x03"
         try:

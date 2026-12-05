@@ -119,3 +119,36 @@ class TestEdgeCases:
         frame = make_frame(97, 173, 200, 100, 50)
         leds = mapper.map(frame)
         assert len(leds) == 7 + 7 + 5 + 5
+
+    def test_more_leds_than_pixels_no_nan(self):
+        """LED count > frame width/height should not produce empty-slice NaNs."""
+        mapper = ZoneMapper(led_top=300, led_bottom=300, led_left=200, led_right=200)
+        frame = make_frame(50, 80, 10, 20, 30)
+        leds = mapper.map(frame)
+        assert len(leds) == 1000
+        for r, g, b in leds:
+            assert (r, g, b) == (10, 20, 30)
+
+    def test_clockwise_zone_ordering(self):
+        """Verify bottom(R->L), left(B->T), top(L->R), right(T->B) ordering."""
+        mapper = ZoneMapper(led_top=2, led_bottom=2, led_left=2, led_right=2, strip_depth=0.25)
+        # 40x40 frame with distinct quadrants
+        frame = np.zeros((40, 40, 3), dtype=np.uint8)
+        frame[:20, :20] = [255, 0, 0]     # Top-Left: Red
+        frame[:20, 20:] = [0, 255, 0]     # Top-Right: Green
+        frame[20:, :20] = [0, 0, 255]     # Bottom-Left: Blue
+        frame[20:, 20:] = [255, 255, 0]   # Bottom-Right: Yellow
+
+        leds = mapper.map(frame)
+        # bottom(R->L): Yellow, Blue
+        assert leds[0] == (255, 255, 0)
+        assert leds[1] == (0, 0, 255)
+        # left(B->T): Blue, Red
+        assert leds[2] == (0, 0, 255)
+        assert leds[3] == (255, 0, 0)
+        # top(L->R): Red, Green
+        assert leds[4] == (255, 0, 0)
+        assert leds[5] == (0, 255, 0)
+        # right(T->B): Green, Yellow
+        assert leds[6] == (0, 255, 0)
+        assert leds[7] == (255, 255, 0)

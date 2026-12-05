@@ -7,8 +7,13 @@ and global brightness scaling to raw LED colour arrays.
 from __future__ import annotations
 
 import colorsys
+from typing import Sequence
+
 import numpy as np
+
 from capture.zone_mapper import LEDArray
+
+_FloatLEDArray = list[tuple[float, float, float]]
 
 
 class ColorProcessor:
@@ -34,11 +39,11 @@ class ColorProcessor:
         saturation: float = 1.3,
         brightness: float = 1.0,
     ) -> None:
-        self.smoothing = smoothing
-        self.gamma = gamma
-        self.saturation = saturation
-        self.brightness = brightness
-        self._prev: LEDArray | None = None
+        self.smoothing = float(smoothing)
+        self.gamma = float(gamma)
+        self.saturation = float(saturation)
+        self.brightness = float(brightness)
+        self._prev: _FloatLEDArray | LEDArray | None = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -49,7 +54,8 @@ class ColorProcessor:
         Run the full processing pipeline on a raw LED array.
 
         Steps:
-            1. Temporal lerp against the previous frame.
+            1. Temporal lerp against the previous smoothed state (kept as floats
+               to avoid truncation stall and colour-correction feedback loops).
             2. Saturation boost (HSV space).
             3. Global brightness scale.
             4. Gamma correction.
@@ -64,15 +70,18 @@ class ColorProcessor:
         LEDArray
             Processed (R, G, B) values per LED.
         """
+        if not raw:
+            return []
+
         if self._prev is None or len(self._prev) != len(raw):
-            self._prev = raw[:]
+            self._prev = [(float(r), float(g), float(b)) for r, g, b in raw]
 
         smoothed = self._lerp(self._prev, raw, self.smoothing)
+        self._prev = smoothed
+
         saturated = self._apply_saturation(smoothed, self.saturation)
         brightened = self._apply_brightness(saturated, self.brightness)
         corrected = self._apply_gamma(brightened, self.gamma)
-
-        self._prev = corrected
         return corrected
 
     def reset(self) -> None:
@@ -101,28 +110,33 @@ class ColorProcessor:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _lerp(prev: LEDArray, target: LEDArray, alpha: float) -> LEDArray:
+    def _lerp(
+        prev: Sequence[tuple[float, float, float] | tuple[int, int, int]],
+        target: LEDArray,
+        alpha: float,
+    ) -> _FloatLEDArray:
         """
         Linear interpolation between previous and target LED arrays.
 
             out[i] = prev[i] + alpha * (target[i] - prev[i])
 
-        Parameters
-        ----------
-        alpha : float
-            Blend factor (0 = keep prev, 1 = use target directly).
+        Returns floating-point triplets so low alpha values converge smoothly
+        without getting stuck on integer truncation.
         """
-        result: LEDArray = []
+        result: _FloatLEDArray = []
         alpha = max(0.0, min(1.0, alpha))
         for (pr, pg, pb), (tr, tg, tb) in zip(prev, target):
             r = pr + alpha * (tr - pr)
             g = pg + alpha * (tg - pg)
             b = pb + alpha * (tb - pb)
-            result.append((int(r), int(g), int(b)))
+            result.append((r, g, b))
         return result
 
     @staticmethod
-    def _apply_saturation(leds: LEDArray, factor: float) -> LEDArray:
+    def _apply_saturation(
+        leds: Sequence[tuple[float, float, float] | tuple[int, int, int]],
+        factor: float,
+    ) -> _FloatLEDArray:
         """
         Boost or reduce saturation by converting to HSV, scaling S, then back to RGB.
 
@@ -131,25 +145,34 @@ class ColorProcessor:
         factor : float
             Saturation multiplier (1.0 = no change).
         """
-        result: LEDArray = []
+        factor = max(0.0, factor)
+        result: _FloatLEDArray = []
         for r, g, b in leds:
-            h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            h, s, v = colorsys.rgb_to_hsv(
+                max(0.0, min(1.0, r / 255.0)),
+                max(0.0, min(1.0, g / 255.0)),
+                max(0.0, min(1.0, b / 255.0)),
+            )
             s = min(1.0, s * factor)
             nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
-            result.append((int(nr * 255), int(ng * 255), int(nb * 255)))
+            result.append((nr * 255.0, ng * 255.0, nb * 255.0))
         return result
 
     @staticmethod
-    def _apply_brightness(leds: LEDArray, factor: float) -> LEDArray:
+    def _apply_brightness(
+        leds: Sequence[tuple[float, float, float] | tuple[int, int, int]],
+        factor: float,
+    ) -> LEDArray:
         """
-        Scale all channels by a brightness factor, clamping to [0, 255].
+        Scale all channels by a brightness factor, rounding and clamping to [0, 255].
         """
+        factor = max(0.0, factor)
         result: LEDArray = []
         for r, g, b in leds:
             result.append((
-                max(0, min(255, int(r * factor))),
-                max(0, min(255, int(g * factor))),
-                max(0, min(255, int(b * factor))),
+                max(0, min(255, int(round(r * factor)))),
+                max(0, min(255, int(round(g * factor)))),
+                max(0, min(255, int(round(b * factor)))),
             ))
         return result
 
@@ -163,8 +186,9 @@ class ColorProcessor:
         if gamma <= 0:
             return leds
         inv_gamma = 1.0 / gamma
-        lut = np.power(np.arange(256) / 255.0, inv_gamma) * 255.0
-        lut = lut.astype(np.uint8)
+        lut = np.round(np.power(np.arange(256) / 255.0, inv_gamma) * 255.0).astype(
+            np.uint8
+        )
         result: LEDArray = []
         for r, g, b in leds:
             result.append((int(lut[r]), int(lut[g]), int(lut[b])))

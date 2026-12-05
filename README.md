@@ -38,7 +38,8 @@ Built with **Python (FastAPI + WebSockets + mss + numpy)** for the backend captu
 │   └── app.js                 # WebSocket client, canvas LED renderer, UI bindings
 └── tests/
     ├── test_zone_mapper.py    # Unit tests for border zone slicing & RGB ranges
-    └── test_processor.py      # Unit tests for lerp, gamma, saturation, brightness
+    ├── test_processor.py      # Unit tests for lerp, gamma, saturation, brightness
+    └── test_effects_and_api.py # Unit tests for effects, output packing, and API validation
 ```
 
 ---
