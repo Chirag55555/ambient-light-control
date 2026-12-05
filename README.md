@@ -219,3 +219,6 @@ pytest tests/ -v
   Make sure `python main.py` is running and no firewall or other service is blocking port `8000`.
 - **WLED not lighting up**:
   Verify both your PC and the WLED controller are on the same network, the WLED IP is correct, and WLED's **Sync Interfaces → UDP Port** is set to `21324`.
+
+# ambient-light-control
+
